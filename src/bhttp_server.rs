@@ -51,10 +51,7 @@ struct TargetState {
 }
 
 #[derive(Default)]
-struct UploadState {
-    next_seq: u64,
-    pending: BTreeMap<u64, Vec<u8>>,
-}
+struct UploadState;
 
 #[derive(Default)]
 struct DownloadBuffer {
@@ -219,35 +216,20 @@ impl Session {
 
     async fn write_upload(
         self: &Arc<Self>,
-        seq: u64,
+        _seq: u64,
         payload: Vec<u8>,
         target_addr: &str,
     ) -> io::Result<()> {
         let writer = self.ensure_target(target_addr).await?;
-        let mut upload = self.upload.lock().await;
-        if seq < upload.next_seq {
-            return Ok(());
+        // O aplicativo usa vários requests/fragments de upload em paralelo.
+        // A ordem de chegada no servidor é a ordem observável do transporte;
+        // esperar um seq anterior podia bloquear todos os frames seguintes.
+        // O mutex apenas serializa writes concorrentes no mesmo SSH stream.
+        let _upload = self.upload.lock().await;
+        if !payload.is_empty() {
+            writer.lock().await.write_all(&payload).await?;
         }
-        // Alguns clientes usam o frame UPLOAD seq=0 vazio apenas para
-        // registrar a sessão e iniciam os dados em seq=1. Como o registro é
-        // tratado fora de write_upload, aceite essa convenção sem bloquear a
-        // fila esperando um payload seq=0 que nunca virá. A convenção antiga,
-        // com dados iniciando em seq=0, continua válida.
-        if upload.next_seq == 0 && seq == 1 && upload.pending.is_empty() {
-            upload.next_seq = 1;
-        }
-        upload.pending.entry(seq).or_insert(payload);
-        loop {
-            let next_seq = upload.next_seq;
-            let Some(chunk) = upload.pending.remove(&next_seq) else {
-                break;
-            };
-            if !chunk.is_empty() {
-                writer.lock().await.write_all(&chunk).await?;
-            }
-            upload.next_seq = upload.next_seq.saturating_add(1);
-            self.touch();
-        }
+        self.touch();
         Ok(())
     }
 
