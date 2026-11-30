@@ -309,6 +309,11 @@ impl Session {
             tokio::pin!(notified);
             notified.as_mut().enable();
             let mut slots = self.download_slots.lock().await;
+            if slots.next_seq == 0 && seq == 1 && slots.frames.is_empty() {
+                // Alguns clientes reservam seq=0 para registrar a sessão e
+                // iniciam as requisições reais de download em seq=1.
+                slots.next_seq = 1;
+            }
             if seq > slots.next_seq && !slots.closed {
                 drop(slots);
                 notified.await;
@@ -333,6 +338,11 @@ impl Session {
             tokio::pin!(notified);
             notified.as_mut().enable();
             let mut slots = self.download_slots.lock().await;
+            if slots.next_seq == 0 && seq == 1 && slots.frames.is_empty() {
+                // Mesma convenção do download unitário: seq=0 pode ser
+                // reservado pelo cliente para registrar a sessão.
+                slots.next_seq = 1;
+            }
             if seq > slots.next_seq && !slots.closed {
                 drop(slots);
                 notified.await;
@@ -718,6 +728,10 @@ pub async fn handle_connection(
                 } else {
                     (frame.length_hint as usize).clamp(1, MAX_FRAME_PAYLOAD)
                 };
+                if session.ensure_target(&server.target_addr).await.is_err() {
+                    send_status(&mut stream, STATUS_ERROR, b"SSH target unavailable").await?;
+                    continue;
+                }
                 let data = session.take_download_slot(frame.seq, requested_size).await;
                 send_download(&mut stream, &frame.sid, frame.seq, MODE_DOWNLOAD, &data).await?;
             }
@@ -731,6 +745,10 @@ pub async fn handle_connection(
                 let requested_count = u16::from_be_bytes(clear[4..6].try_into().unwrap()) as usize;
                 let chunk_size = requested_size.clamp(1, 524_284);
                 let count = requested_count.clamp(1, 256);
+                if session.ensure_target(&server.target_addr).await.is_err() {
+                    send_status(&mut stream, STATUS_ERROR, b"SSH target unavailable").await?;
+                    continue;
+                }
                 let chunks = session
                     .take_download_batch(frame.seq, chunk_size, count)
                     .await;
